@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>مبارزة الأسئلة</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: Tahoma, Arial, sans-serif; background: #14131f; color: #fff; min-height: 100vh; display: flex; justify-content: center; align-items: center; }
+  .card { width: 92%; max-width: 520px; background: #211f33; border-radius: 16px; padding: 24px; text-align: center; }
+  h1 { margin-top: 0; }
+  input { width: 100%; padding: 12px; margin: 8px 0; border-radius: 10px; border: none; font-size: 18px; text-align: center; }
+  button { padding: 12px 18px; margin: 6px 4px; border: none; border-radius: 10px; font-size: 17px; cursor: pointer; background: #6c5ce7; color: #fff; }
+  button:hover { background: #7d6ff0; }
+  button:disabled { background: #555; cursor: not-allowed; }
+  .hidden { display: none; }
+  .score { display: flex; justify-content: space-between; margin-bottom: 16px; font-size: 18px; }
+  .options button { display: block; width: 100%; background: #2d2b45; }
+  .zones button { min-width: 90px; }
+  .code { font-size: 32px; letter-spacing: 6px; background: #14131f; padding: 8px; border-radius: 10px; margin: 10px 0; }
+  .msg { min-height: 28px; margin: 10px 0; font-size: 18px; color: #ffd166; }
+  .error { color: #ff6b6b; }
+</style>
+</head>
+<body>
+<div class="card">
+
+  <div id="screenName">
+    <h1>مبارزة الأسئلة</h1>
+    <input id="nameInput" placeholder="اكتب اسمك" maxlength="20">
+    <button id="btnCreate">اعمل غرفة جديدة</button>
+    <div style="margin-top:14px">أو ادخل بكود غرفة</div>
+    <input id="codeInput" placeholder="كود الغرفة" maxlength="4" style="text-transform:uppercase">
+    <button id="btnJoin">دخول</button>
+    <div id="nameError" class="msg error"></div>
+  </div>
+
+  <div id="screenWait" class="hidden">
+    <h2>الغرفة جاهزة</h2>
+    <div>كود الغرفة</div>
+    <div class="code" id="roomCode"></div>
+    <button id="btnCopy">انسخ اللينك وابعته لصاحبك</button>
+    <div class="msg">في انتظار اللاعب التاني...</div>
+  </div>
+
+  <div id="screenGame" class="hidden">
+    <div class="score"><span id="p1"></span><span id="p2"></span></div>
+    <h2 id="question"></h2>
+    <div class="options" id="options"></div>
+    <div id="zonesBox" class="hidden">
+      <div id="zonesTitle"></div>
+      <div class="zones">
+        <button data-zone="head">الراس</button>
+        <button data-zone="belly">البطن</button>
+        <button data-zone="leg">الرجل</button>
+      </div>
+    </div>
+    <div class="msg" id="msg"></div>
+  </div>
+
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const socket = io();
+const $ = (id) => document.getElementById(id);
+const ZONE_AR = { head: 'الراس', belly: 'البطن', leg: 'الرجل' };
+let myId = null;
+let mode = null;
+
+socket.on('connect', () => { myId = socket.id; });
+
+function show(screen) {
+  ['screenName', 'screenWait', 'screenGame'].forEach(s => $(s).classList.add('hidden'));
+  $(screen).classList.remove('hidden');
+}
+
+function getName() {
+  const n = $('nameInput').value.trim();
+  if (!n) { $('nameError').textContent = 'اكتب اسمك الأول'; return null; }
+  return n;
+}
+
+function enterRoom(code) {
+  $('roomCode').textContent = code;
+  history.replaceState(null, '', '?room=' + code);
+  show('screenWait');
+}
+
+$('btnCreate').onclick = () => {
+  const name = getName(); if (!name) return;
+  socket.emit('createRoom', name, (res) => { if (res.ok) enterRoom(res.code); });
+};
+
+$('btnJoin').onclick = () => {
+  const name = getName(); if (!name) return;
+  const code = $('codeInput').value.trim().toUpperCase();
+  socket.emit('joinRoom', { name, code }, (res) => {
+    if (!res.ok) { $('nameError').textContent = res.error; return; }
+    enterRoom(res.code);
+  });
+};
+
+$('btnCopy').onclick = () => {
+  navigator.clipboard.writeText(location.href);
+  $('btnCopy').textContent = 'اتنسخ!';
+};
+
+const urlRoom = new URLSearchParams(location.search).get('room');
+if (urlRoom) $('codeInput').value = urlRoom.toUpperCase();
+
+function renderScores(players) {
+  const a = players[0], b = players[1];
+  $('p1').textContent = a ? a.name + ': ' + a.score : '';
+  $('p2').textContent = b ? b.name + ': ' + b.score : '';
+}
+
+socket.on('question', (d) => {
+  show('screenGame');
+  mode = null;
+  renderScores(d.players);
+  $('question').textContent = d.q;
+  $('msg').textContent = 'جاوب بسرعة!';
+  $('zonesBox').classList.add('hidden');
+  const box = $('options');
+  box.innerHTML = '';
+  box.classList.remove('hidden');
+  d.options.forEach((opt, i) => {
+    const b = document.createElement('button');
+    b.textContent = opt;
+    b.onclick = () => { socket.emit('answer', i); box.querySelectorAll('button').forEach(x => x.disabled = true); };
+    box.appendChild(b);
+  });
+});
+
+socket.on('wrong', () => { $('msg').textContent = 'غلط! استنى الخصم...'; });
+
+socket.on('noWinner', () => {
+  $('options').classList.add('hidden');
+  $('msg').textContent = 'محدش جاوب صح، سؤال جديد!';
+});
+
+socket.on('winner', ({ winnerId }) => {
+  $('options').classList.add('hidden');
+  $('zonesBox').classList.remove('hidden');
+  $('zonesBox').querySelectorAll('button').forEach(x => x.disabled = false);
+  if (winnerId === myId) {
+    mode = 'attack';
+    $('zonesTitle').textContent = 'جاوبت صح! تطعن فين؟';
+    $('msg').textContent = '';
+  } else {
+    mode = 'defend';
+    $('zonesTitle').textContent = 'الخصم سبقك! تحمي فين؟';
+    $('msg').textContent = '';
+  }
+});
+
+document.querySelectorAll('#zonesBox button').forEach(btn => {
+  btn.onclick = () => {
+    if (!mode) return;
+    socket.emit(mode, btn.dataset.zone);
+    document.querySelectorAll('#zonesBox button').forEach(x => x.disabled = true);
+    $('msg').textContent = 'استنى النتيجة...';
+  };
+});
+
+socket.on('result', (d) => {
+  renderScores(d.players);
+  $('zonesBox').classList.add('hidden');
+  const atk = ZONE_AR[d.attackZone], def = ZONE_AR[d.defendZone];
+  $('msg').textContent = d.hit
+    ? d.attackerName + ' طعن ' + atk + ' و' + d.defenderName + ' حمى ' + def + '. نقطة!'
+    : d.attackerName + ' طعن ' + atk + ' و' + d.defenderName + ' حمى ' + def + '. اتصد، مفيش نقطة.';
+});
+
+socket.on('gameover', (d) => {
+  renderScores(d.players);
+  $('question').textContent = 'اللعبة خلصت! الفايز: ' + d.winnerName;
+  $('msg').textContent = 'اعمل ريفريش للصفحة عشان تلعب تاني.';
+});
+
+socket.on('opponentLeft', () => {
+  $('question').textContent = 'اللاعب التاني خرج.';
+  $('options').classList.add('hidden');
+  $('zonesBox').classList.add('hidden');
+  $('msg').textContent = 'اعمل ريفريش وابدأ غرفة جديدة.';
+});
+</script>
+</body>
+</html>
